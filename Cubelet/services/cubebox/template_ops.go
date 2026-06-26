@@ -331,6 +331,13 @@ func validateCommitVolumeSources(cb *cubeboxstore.CubeBox) error {
 		return nil
 	}
 	usedVolumes := map[string]struct{}{}
+	// A read-only host_dir holds no guest-written state, so a snapshot loses
+	// nothing by omitting it; the caller re-supplies the same mount on restore
+	// (create-from-snapshot re-passes the host-mount metadata). Only a writable
+	// host_dir is un-committable — its writes land on the host and would
+	// silently vanish from the snapshot. Track volumes mounted writable so the
+	// host_dir check below rejects only those.
+	writableVolumes := map[string]struct{}{}
 	for _, container := range cb.AllContainers() {
 		if container == nil || container.Config == nil {
 			continue
@@ -340,6 +347,9 @@ func validateCommitVolumeSources(cb *cubeboxstore.CubeBox) error {
 				continue
 			}
 			usedVolumes[mount.GetName()] = struct{}{}
+			if !mount.GetReadonly() {
+				writableVolumes[mount.GetName()] = struct{}{}
+			}
 		}
 	}
 	for _, volume := range cb.Volumes {
@@ -354,9 +364,11 @@ func validateCommitVolumeSources(cb *cubeboxstore.CubeBox) error {
 			continue
 		}
 		if hostDirs := source.GetHostDirVolumes(); hostDirs != nil {
-			for _, hostDir := range hostDirs.GetVolumeSources() {
-				if hostDir != nil && hostDir.GetHostPath() != "" {
-					return fmt.Errorf("host_dir volume %s is not supported by CommitSandbox", volume.GetName())
+			if _, writable := writableVolumes[volume.GetName()]; writable {
+				for _, hostDir := range hostDirs.GetVolumeSources() {
+					if hostDir != nil && hostDir.GetHostPath() != "" {
+						return fmt.Errorf("writable host_dir volume %s is not supported by CommitSandbox", volume.GetName())
+					}
 				}
 			}
 		}
